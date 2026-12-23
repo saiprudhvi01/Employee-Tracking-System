@@ -105,7 +105,10 @@
     function mark(item) {
       if (item.latitude == null || item.longitude == null) return;
       const point = [item.latitude, item.longitude];
-      const popup = `${item.employee_code}<br>Status: ${item.status}<br>Battery: ${item.battery_pct ?? 'N/A'}%<br>Updated: ${item.recorded_at ?? ''}`;
+      const safe = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+      const name = safe(item.full_name || item.employee_code || `Employee ${item.employee_id}`);
+      const code = safe(item.employee_code || '');
+      const popup = `<b>${name}</b>${code ? `<br>${code}` : ''}<br>Status: ${safe(item.status)}<br>Battery: ${safe(item.battery_pct ?? 'N/A')}%<br>Updated: ${safe(item.recorded_at ?? '')}`;
       if (markers.has(item.employee_id)) markers.get(item.employee_id).setLatLng(point).setPopupContent(popup);
       else markers.set(item.employee_id, L.marker(point).addTo(map).bindPopup(popup));
     }

@@ -56,16 +56,22 @@ def health_check():
 @limiter.limit("30/hour")
 def register_device(request: Request, body: schemas.DeviceRegisterRequest, db: Session = Depends(get_db)):
     code = "DEVICE-" + body.device_id
+    full_name = body.full_name.strip()
+    if not full_name:
+        raise HTTPException(status_code=422, detail="Employee name is required")
     employee = db.query(models.Employee).filter_by(employee_code=code).first()
     if employee is None:
         employee = models.Employee(
             employee_code=code,
-            full_name=f"Employee {body.device_id[-6:]}",
+            full_name=full_name,
             password_hash=security.hash_password(secrets.token_urlsafe(32)),
         )
         db.add(employee)
         db.commit()
         db.refresh(employee)
+    elif employee.full_name != full_name:
+        employee.full_name = full_name
+        db.commit()
     access = security.create_token(
         {"sub": str(employee.id), "role": "EMPLOYEE", "name": employee.full_name},
         timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES), "access",
@@ -177,8 +183,11 @@ async def update_location(point: schemas.LocationPointIn, user: dict = Depends(s
                             message=f"Device reported {point.device_status} at {point.recorded_at.isoformat()}"))
 
     db.commit()
+    employee = db.query(models.Employee).filter_by(id=emp_id).first()
     await ws_manager.broadcast({
         "type": "location_update", "employee_id": emp_id,
+        "employee_code": employee.employee_code if employee else None,
+        "full_name": employee.full_name if employee else None,
         "latitude": point.latitude, "longitude": point.longitude,
         "accuracy": point.accuracy, "battery_pct": point.battery_pct,
         "status": point.device_status, "recorded_at": point.recorded_at.isoformat(),

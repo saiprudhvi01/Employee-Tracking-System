@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Button
+import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -23,6 +24,7 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var startButton: Button
+    private lateinit var employeeNameInput: EditText
     private var pendingStart = false
 
     private companion object {
@@ -40,12 +42,14 @@ class MainActivity : AppCompatActivity() {
         TokenManager.init(this)
         statusText = findViewById(R.id.statusText)
         startButton = findViewById(R.id.startButton)
+        employeeNameInput = findViewById(R.id.employeeNameInput)
         startButton.setOnClickListener {
             pendingStart = true
             continuePermissionFlow()
         }
         lifecycleScope.launch {
             if (TokenManager.isLoggedIn()) {
+                employeeNameInput.setText(TokenManager.getUserName().orEmpty())
                 statusText.text = "Location sharing is enabled. Tracking runs while permission remains granted."
                 startButton.text = "Resume tracking"
             }
@@ -104,16 +108,18 @@ class MainActivity : AppCompatActivity() {
     private fun startTracking() {
         lifecycleScope.launch {
             try {
-                if (TokenManager.getToken() == null) {
-                    val deviceId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
-                        ?: error("Could not identify this device")
-                    val registration = RetrofitClient.apiService.registerDevice(DeviceRegistrationRequest(deviceId))
-                    if (!registration.isSuccessful || registration.body() == null) {
-                        error("Device registration failed (${registration.code()})")
-                    }
-                    val user = registration.body()!!
-                    TokenManager.saveTokens(user.access_token, user.refresh_token, user.user_id.toString(), user.name)
+                val fullName = employeeNameInput.text.toString().trim()
+                if (fullName.isBlank()) error("Enter the employee name")
+                val deviceId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
+                    ?: error("Could not identify this device")
+                val registration = RetrofitClient.apiService.registerDevice(
+                    DeviceRegistrationRequest(deviceId, fullName)
+                )
+                if (!registration.isSuccessful || registration.body() == null) {
+                    error("Device registration failed (${registration.code()})")
                 }
+                val user = registration.body()!!
+                TokenManager.saveTokens(user.access_token, user.refresh_token, user.user_id.toString(), user.name)
 
                 val response = RetrofitClient.apiService.startTracking()
                 if (!response.isSuccessful || response.body() == null) error("Could not start tracking (${response.code()})")
@@ -123,8 +129,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
                 statusText.text = "Location sharing is active. The ongoing Android notification shows when tracking is running."
-                startButton.text = "Tracking active"
-                startButton.isEnabled = false
+                startButton.text = "Save name / tracking active"
             } catch (e: Exception) {
                 Toast.makeText(this@MainActivity, "Tracking could not start: ${e.message}", Toast.LENGTH_LONG).show()
             }

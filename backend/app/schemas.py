@@ -9,6 +9,7 @@ class LoginRequest(BaseModel):
 
 class DeviceRegisterRequest(BaseModel):
     device_id: str = Field(..., min_length=8, max_length=64)
+    full_name: str = Field(..., min_length=1, max_length=120)
 
 class TokenResponse(BaseModel):
     access_token: str

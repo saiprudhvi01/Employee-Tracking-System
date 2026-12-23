@@ -23,7 +23,7 @@ interface ApiService {
     suspend fun bulkUpload(@Body points: List<LocationPoint>): Response<BulkUploadResponse>
 }
 
-data class DeviceRegistrationRequest(val device_id: String)
+data class DeviceRegistrationRequest(val device_id: String, val full_name: String)
 
 data class BulkUploadResponse(
     val acked_ids: List<String>,
