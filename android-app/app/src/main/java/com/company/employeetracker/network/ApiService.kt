@@ -1,0 +1,26 @@
+package com.company.employeetracker.network
+
+import retrofit2.Response
+import retrofit2.http.*
+
+interface ApiService {
+    @POST("/api/auth/login")
+    suspend fun login(@Body request: LoginRequest): Response<TokenResponse>
+    
+    @POST("/api/tracking/start")
+    suspend fun startTracking(): Response<TrackingStartResponse>
+    
+    @POST("/api/tracking/stop")
+    suspend fun stopTracking(@Query("reason") reason: String = "SHIFT_END"): Response<TrackingStopResponse>
+    
+    @POST("/api/location/update")
+    suspend fun updateLocation(@Body point: LocationPoint): Response<LocationUpdateResponse>
+    
+    @POST("/api/location/bulk-upload")
+    suspend fun bulkUpload(@Body points: List<LocationPoint>): Response<BulkUploadResponse>
+}
+
+data class BulkUploadResponse(
+    val acked_ids: List<String>,
+    val count: Int
+)

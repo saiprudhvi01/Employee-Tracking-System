@@ -1,0 +1,7 @@
+#Wed Dec 23 17:27:14 IST 2026
+base.1=C\:\\Users\\SAI PRUDHVI\\Downloads\\employee-tracker\\employee-tracker\\android-app\\app\\build\\intermediates\\dex\\release\\mergeDexRelease\\classes2.dex
+path.1=classes2.dex
+base.0=C\:\\Users\\SAI PRUDHVI\\Downloads\\employee-tracker\\employee-tracker\\android-app\\app\\build\\intermediates\\dex\\release\\mergeDexRelease\\classes.dex
+renamed.1=classes2.dex
+renamed.0=classes.dex
+path.0=classes.dex

@@ -1,0 +1,43 @@
+from datetime import datetime
+from typing import List, Optional
+from pydantic import BaseModel, Field
+
+class LoginRequest(BaseModel):
+    identifier: str
+    password: str
+    role: str = "EMPLOYEE"
+
+class TokenResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    role: str
+    user_id: int
+    name: str
+
+class LocationPointIn(BaseModel):
+    client_point_id: str = Field(..., max_length=64)
+    latitude: float = Field(..., ge=-90, le=90)
+    longitude: float = Field(..., ge=-180, le=180)
+    accuracy: Optional[float] = None
+    speed: Optional[float] = None
+    bearing: Optional[float] = None
+    altitude: Optional[float] = None
+    battery_pct: Optional[int] = Field(None, ge=0, le=100)
+    connectivity_status: Optional[str] = "ONLINE"
+    permission_status: Optional[str] = "GRANTED"
+    device_status: Optional[str] = "TRACKING_ACTIVE"
+    recorded_at: datetime
+    session_id: Optional[int] = None
+
+class BulkLocationIn(BaseModel):
+    points: List[LocationPointIn] = Field(..., max_length=500)
+
+class EmployeeCreate(BaseModel):
+    employee_code: str
+    full_name: str
+    email: Optional[str] = None
+    password: str
+    department: Optional[str] = None
+    shift_start_hour: str = "09:00"
+    shift_end_hour: str = "18:00"

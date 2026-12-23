@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Employee Live Tracking — Admin Dashboard</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; display: flex; flex-direction: column; height: 100vh; }
+    header { background: #0f172a; color: #fff; padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; }
+    .kpis { display: flex; gap: 16px; padding: 10px 20px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; }
+    .kpi { background: #fff; padding: 8px 14px; border-radius: 6px; border: 1px solid #e2e8f0; min-width: 110px; }
+    .kpi strong { display: block; font-size: 1.25rem; }
+    #map { flex: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Employee Live Tracking</strong>
+    <span id="ws-state">Connecting…</span>
+  </header>
+  <div class="kpis">
+    <div class="kpi">Total<strong id="kpi-total">0</strong></div>
+    <div class="kpi">Tracking<strong id="kpi-active">0</strong></div>
+    <div class="kpi">GPS Off<strong id="kpi-gps">0</strong></div>
+    <div class="kpi">Permission<strong id="kpi-perm">0</strong></div>
+    <div class="kpi">Offline<strong id="kpi-off">0</strong></div>
+  </div>
+  <div id="map"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const API_BASE = "https://YOUR-RENDER-APP.onrender.com"; // Update this with your Render backend URL
+    const WS_BASE = API_BASE.replace(/^http/, "ws");
+    const token = localStorage.getItem("admin_jwt");
+
+    const map = L.map("map").setView([17.3850, 78.4867], 12);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "© OpenStreetMap contributors"
+    }).addTo(map);
+
+    const markers = {};
+    const statusColor = (s) => ({
+      TRACKING_ACTIVE: "#16a34a",
+      GPS_DISABLED: "#f59e0b",
+      PERMISSION_DENIED: "#dc2626",
+      OFFLINE: "#64748b"
+    }[s] || "#2563eb");
+
+    function upsertMarker(emp) {
+      if (emp.latitude == null || emp.longitude == null) return;
+      const html = `<b>${emp.full_name || "EMP-" + emp.employee_id}</b><br/>
+        Status: ${emp.status}<br/>
+        Battery: ${emp.battery_pct ?? "N/A"}%<br/>
+        Updated: ${emp.recorded_at || ""}`;
+      const icon = L.divIcon({
+        className: "custom-pin",
+        html: `<div style="width:14px;height:14px;border-radius:50%;background:${statusColor(emp.status)};border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)"></div>`
+      });
+      if (markers[emp.employee_id]) {
+        markers[emp.employee_id].setLatLng([emp.latitude, emp.longitude]).setIcon(icon).setPopupContent(html);
+      } else {
+        markers[emp.employee_id] = L.marker([emp.latitude, emp.longitude], { icon }).addTo(map).bindPopup(html);
+      }
+    }
+
+    async function loadInitial() {
+      const headers = { Authorization: `Bearer ${token}` };
+      const [kpiRes, locRes] = await Promise.all([
+        fetch(`${API_BASE}/api/admin/dashboard`, { headers }),
+        fetch(`${API_BASE}/api/location/latest`, { headers })
+      ]);
+      const kpi = await kpiRes.json();
+      document.getElementById("kpi-total").textContent = kpi.total_employees;
+      document.getElementById("kpi-active").textContent = kpi.tracking_active;
+      document.getElementById("kpi-gps").textContent = kpi.gps_disabled;
+      document.getElementById("kpi-perm").textContent = kpi.permission_denied;
+      document.getElementById("kpi-off").textContent = kpi.offline;
+      (await locRes.json()).forEach(upsertMarker);
+    }
+
+    function connectWS() {
+      const ws = new WebSocket(`${WS_BASE}/ws/admin/live?token=${encodeURIComponent(token)}`);
+      ws.onopen = () => document.getElementById("ws-state").textContent = "Live";
+      ws.onmessage = (evt) => {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === "location_update") upsertMarker(msg);
+      };
+      ws.onclose = () => {
+        document.getElementById("ws-state").textContent = "Reconnecting…";
+        setTimeout(connectWS, 3000);
+      };
+    }
+
+    if (token) { loadInitial(); connectWS(); }
+  </script>
+</body>
+</html>
