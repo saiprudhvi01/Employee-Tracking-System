@@ -10,7 +10,7 @@
     body { margin: 0; font: 16px system-ui, sans-serif; color: #0f172a; }
     header { display:flex; justify-content:space-between; align-items:center; padding:14px 20px; background:#0f172a; color:white; }
     #login { max-width:360px; margin:12vh auto; padding:28px; border:1px solid #cbd5e1; border-radius:12px; }
-    input,button { width:100%; padding:12px; margin:8px 0; font:inherit; }
+    input,select,button { width:100%; padding:12px; margin:8px 0; font:inherit; }
     button { border:0; border-radius:6px; background:#2563eb; color:white; cursor:pointer; }
     #error { color:#b91c1c; min-height:1.4em; }
     #dashboard { display:none; }
@@ -29,9 +29,15 @@
 <body>
   <header><strong>Employee Live Tracking</strong><span id="connection">Sign in to view locations</span></header>
   <main id="login">
-    <h2>Administrator sign in</h2>
+    <h2>Sign in</h2>
     <form id="login-form">
-      <label>Username <input id="username" autocomplete="username" value="admin" required></label>
+      <label>Account type
+        <select id="role" required>
+          <option value="ADMIN">Administrator</option>
+          <option value="EMPLOYEE">Employee</option>
+        </select>
+      </label>
+      <label>Username / employee code <input id="username" autocomplete="username" value="admin" required></label>
       <label>Password <input id="password" type="password" autocomplete="current-password" value="admin123" required></label>
       <button>Sign in</button>
     </form>
@@ -64,6 +70,15 @@
     const error = document.getElementById('error');
     const authHeaders = () => ({ Authorization: `Bearer ${token}` });
 
+    const requestedRole = new URLSearchParams(window.location.search).get('role');
+    if (requestedRole === 'EMPLOYEE' || requestedRole === 'ADMIN') {
+      document.getElementById('role').value = requestedRole;
+      if (requestedRole === 'EMPLOYEE') {
+        document.getElementById('username').value = '';
+        document.getElementById('password').value = '';
+      }
+    }
+
     function showDashboard() {
       document.getElementById('login').style.display = 'none';
       document.getElementById('dashboard').style.display = 'block';
@@ -80,14 +95,54 @@
       try {
         const response = await fetch('/api/auth/login', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ identifier: document.getElementById('username').value, password: document.getElementById('password').value, role: 'ADMIN' })
+          body: JSON.stringify({ identifier: document.getElementById('username').value.trim(), password: document.getElementById('password').value, role: document.getElementById('role').value })
         });
         if (!response.ok) throw new Error('Sign in failed. Check the username and password.');
-        token = (await response.json()).access_token;
+        const login = await response.json();
+        token = login.access_token;
+        if (login.role === 'EMPLOYEE') {
+          await storeEmployeeToken(token, login.name);
+          window.location.href = '/employee.html';
+          return;
+        }
         localStorage.setItem('admin_jwt', token);
         showDashboard();
       } catch (e) { error.textContent = e.message; }
     });
+
+    async function medianBridgeReady() {
+      if (window.median) return window.median;
+      return new Promise(resolve => {
+        const oldReady = window.median_library_ready;
+        let finished = false;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          resolve(window.median || null);
+        };
+        window.median_library_ready = () => { if (typeof oldReady === 'function') oldReady(); finish(); };
+        setTimeout(finish, 1500);
+      });
+    }
+
+    async function storeEmployeeToken(employeeToken, employeeName) {
+      const bridge = await medianBridgeReady();
+      if (bridge) {
+        if (!bridge.storage?.cloud?.set) throw new Error('Enable the Median Native Datastore plugin to store the employee login securely.');
+        const result = await new Promise(resolve => bridge.storage.cloud.set({
+          key: 'employee_access_token', value: employeeToken,
+          statuscallback: resolve
+        }));
+        if (result.status !== 'success') throw new Error('Could not securely store the employee login on this device.');
+        await new Promise(resolve => bridge.storage.cloud.set({
+          key: 'employee_name', value: employeeName,
+          statuscallback: resolve
+        }));
+        return;
+      }
+      sessionStorage.setItem('employee_access_token', employeeToken);
+      sessionStorage.setItem('employee_name', employeeName);
+    }
 
     async function refresh() {
       try {
@@ -214,7 +269,7 @@
       };
       socket.onclose = () => setTimeout(connect, 3000);
     }
-    if (token) showDashboard();
+    if (token && requestedRole !== 'EMPLOYEE') showDashboard();
   </script>
 </body>
 </html>

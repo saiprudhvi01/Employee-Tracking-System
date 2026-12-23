@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f172a">
+  <title>Employee Shift Tracking</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 20px; font: 16px system-ui, sans-serif; color: #0f172a; background: #f1f5f9; }
+    main { max-width: 560px; margin: 5vh auto; padding: 24px; background: white; border: 1px solid #e2e8f0; border-radius: 14px; box-shadow: 0 12px 32px #0f172a12; }
+    h1 { margin: 0 0 20px; font-size: 1.6rem; }
+    #name { margin: 0 0 16px; font-size: 1.1rem; font-weight: 650; }
+    #status { display: inline-flex; align-items: center; gap: 9px; padding: 7px 12px; border-radius: 999px; background: #e2e8f0; font-weight: 650; }
+    #status::before { content: ''; width: 10px; height: 10px; border-radius: 50%; background: #64748b; }
+    #status.active { color: #166534; background: #dcfce7; }
+    #status.active::before { background: #16a34a; }
+    #location { margin: 20px 0; padding: 16px; white-space: pre-line; line-height: 1.65; background: #f8fafc; border-radius: 10px; font-variant-numeric: tabular-nums; }
+    button { width: 100%; min-height: 48px; margin: 8px 0; border: 0; border-radius: 8px; background: #2563eb; color: white; font: inherit; font-weight: 650; cursor: pointer; }
+    button.stop { background: #b91c1c; }
+    button:disabled { opacity: .6; cursor: wait; }
+    #message { min-height: 1.4em; margin-top: 12px; color: #475569; overflow-wrap: anywhere; }
+    #message.error { color: #b91c1c; }
+    @media (max-width: 420px) { body { padding: 12px; } main { margin-top: 2vh; padding: 18px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Employee Shift Tracking</h1>
+    <p id="name">Loading employee…</p>
+    <div id="status">TRACKING_STOPPED</div>
+    <div id="location">Waiting for first GPS fix…</div>
+    <button id="start">Start Shift</button>
+    <button id="stop" class="stop" hidden>Stop Shift</button>
+    <p id="message" role="status"></p>
+  </main>
+  <script>
+    const apiBase = window.location.origin;
+    const tokenKey = 'employee_access_token';
+    let jwt = null;
+    let employeeName = 'Employee';
+    let watchId = null;
+    let refreshTimer = null;
+    const statusElement = document.getElementById('status');
+    const locationElement = document.getElementById('location');
+    const messageElement = document.getElementById('message');
+    const startButton = document.getElementById('start');
+    const stopButton = document.getElementById('stop');
+
+    function medianBridgeReady() {
+      if (window.median) return Promise.resolve(window.median);
+      return new Promise(resolve => {
+        const prior = window.median_library_ready;
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(window.median || null); } };
+        window.median_library_ready = () => { if (typeof prior === 'function') prior(); finish(); };
+        setTimeout(finish, 1500);
+      });
+    }
+
+    async function readEmployeeSession() {
+      const bridge = await medianBridgeReady();
+      if (bridge) {
+        if (!bridge.storage?.cloud?.get) throw new Error('Enable the Median Native Datastore plugin to read the secure employee login.');
+        const [storedToken, storedName] = await Promise.all([
+          bridge.storage.cloud.get({ key: tokenKey }),
+          bridge.storage.cloud.get({ key: 'employee_name' })
+        ]);
+        if (storedToken.status === 'success') jwt = storedToken.data;
+        if (storedName.status === 'success' && storedName.data) employeeName = storedName.data;
+      } else {
+        jwt = sessionStorage.getItem(tokenKey);
+        employeeName = sessionStorage.getItem('employee_name') || employeeName;
+      }
+      if (!jwt) { window.location.replace('/?role=EMPLOYEE'); return false; }
+      return true;
+    }
+
+    function headers() {
+      return { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' };
+    }
+
+    async function request(path, options = {}) {
+      const response = await fetch(`${apiBase}${path}`, { ...options, headers: { ...headers(), ...(options.headers || {}) } });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || `Request failed (${response.status})`);
+      }
+      return response.status === 204 ? {} : response.json();
+    }
+
+    function showStatus(value) {
+      const active = value === 'TRACKING_ACTIVE';
+      statusElement.textContent = value || 'TRACKING_STOPPED';
+      statusElement.classList.toggle('active', active);
+      startButton.hidden = active;
+      stopButton.hidden = !active;
+    }
+
+    function formatDate(value) {
+      if (!value) return '—';
+      const iso = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : `${value}Z`;
+      const date = new Date(iso);
+      return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+    }
+
+    async function refreshStatus() {
+      const data = await request('/api/tracking/status');
+      employeeName = data.full_name || employeeName;
+      document.getElementById('name').textContent = `Employee: ${employeeName}`;
+      showStatus(data.status);
+      locationElement.textContent = data.latitude == null || data.longitude == null
+        ? 'Waiting for first GPS fix…'
+        : `Latitude: ${Number(data.latitude).toFixed(6)}\nLongitude: ${Number(data.longitude).toFixed(6)}\nAccuracy: ${data.accuracy == null ? 'Unknown' : `±${Number(data.accuracy).toFixed(0)} m`}\nLast updated: ${formatDate(data.recorded_at)}`;
+    }
+
+    async function sendBrowserLocation(position, sessionID) {
+      const coords = position.coords;
+      const point = {
+        client_point_id: crypto.randomUUID ? crypto.randomUUID() : `${position.timestamp}-${coords.latitude}-${coords.longitude}`,
+        session_id: sessionID,
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        accuracy: coords.accuracy,
+        speed: coords.speed,
+        bearing: coords.heading,
+        altitude: coords.altitude,
+        battery_pct: null,
+        connectivity_status: 'ONLINE',
+        permission_status: 'GRANTED',
+        device_status: 'TRACKING_ACTIVE',
+        recorded_at: new Date(position.timestamp).toISOString()
+      };
+      await request('/api/location/update', { method: 'POST', body: JSON.stringify(point) });
+      await refreshStatus();
+    }
+
+    function startBrowserLocation(sessionID) {
+      if (!navigator.geolocation) throw new Error('Location is not available in this browser.');
+      watchId = navigator.geolocation.watchPosition(
+        position => sendBrowserLocation(position, sessionID).catch(showError),
+        error => showError(error.message || 'Could not read the device location.'),
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
+      );
+    }
+
+    async function startShift() {
+      startButton.disabled = true;
+      clearMessage();
+      try {
+        const session = await request('/api/tracking/start', { method: 'POST' });
+        const bridge = await medianBridgeReady();
+        if (bridge) {
+          if (!bridge.backgroundLocation) throw new Error('Enable the Median Background Location plugin for background shift tracking.');
+          const locationToken = await request('/api/auth/employee-location-token', { method: 'POST' });
+          const postUrl = `${apiBase}/api/location/median?token=${encodeURIComponent(locationToken.access_token)}`;
+          bridge.backgroundLocation.start({
+            postUrl,
+            iosBackgroundIndicator: true,
+            iosPauseAutomatically: false,
+            iosDistanceFilter: 5,
+            iosDesiredAccuracy: 'best',
+            androidInterval: 12000,
+            androidFastestInterval: 10000,
+            androidPriority: 'highAccuracy',
+            androidSmallestDisplacement: 5,
+            androidNotificationTitle: 'Employee Tracker',
+            androidNotificationText: 'Location sharing is active.'
+          });
+          showMessage('Background location sharing started.');
+        } else {
+          startBrowserLocation(session.session_id);
+          showMessage('Browser location sharing started. Keep this page open for testing.');
+        }
+        await refreshStatus();
+      } catch (error) {
+        showError(error.message);
+        try { await request('/api/tracking/stop?reason=START_FAILED', { method: 'POST' }); } catch (_) {}
+      } finally {
+        startButton.disabled = false;
+      }
+    }
+
+    async function stopShift() {
+      stopButton.disabled = true;
+      clearMessage();
+      try {
+        const bridge = await medianBridgeReady();
+        if (bridge?.backgroundLocation) bridge.backgroundLocation.stop();
+        if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+        await request('/api/tracking/stop?reason=SHIFT_END', { method: 'POST' });
+        await refreshStatus();
+        showMessage('Shift stopped.');
+      } catch (error) {
+        showError(error.message);
+      } finally {
+        stopButton.disabled = false;
+      }
+    }
+
+    function showError(message) { messageElement.textContent = message; messageElement.classList.add('error'); }
+    function showMessage(message) { messageElement.textContent = message; messageElement.classList.remove('error'); }
+    function clearMessage() { messageElement.textContent = ''; messageElement.classList.remove('error'); }
+
+    startButton.addEventListener('click', startShift);
+    stopButton.addEventListener('click', stopShift);
+    readEmployeeSession().then(async ready => {
+      if (!ready) return;
+      document.getElementById('name').textContent = `Employee: ${employeeName}`;
+      try {
+        await refreshStatus();
+        refreshTimer = setInterval(() => refreshStatus().catch(showError), 15000);
+      } catch (error) { showError(error.message); }
+    }).catch(error => showError(error.message));
+    window.addEventListener('pagehide', () => { if (refreshTimer) clearInterval(refreshTimer); });
+  </script>
+</body>
+</html>

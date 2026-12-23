@@ -1,11 +1,12 @@
 import asyncio
+import hashlib
 import json
 import time
 from datetime import datetime, timedelta, timezone
 import secrets
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode
 from urllib.request import Request as URLRequest, urlopen
 from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, Request, Query
 from fastapi.responses import FileResponse
@@ -60,9 +61,28 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.middleware("http")
+async def median_location_query_token(request: Request, call_next):
+    # Median's background postUrl sends auth in the query string. Convert it to
+    # the normal Bearer header used by require_employee and redact it from access logs.
+    if request.url.path == "/api/location/median":
+        raw_query = request.scope.get("query_string", b"").decode("latin-1")
+        pairs = parse_qsl(raw_query, keep_blank_values=True)
+        token = next((value for key, value in pairs if key == "token"), None)
+        request.scope["query_string"] = urlencode([(key, value) for key, value in pairs if key != "token"]).encode("ascii")
+        if token:
+            headers = [(key, value) for key, value in request.scope["headers"] if key.lower() != b"authorization"]
+            headers.append((b"authorization", f"Bearer {token}".encode("latin-1")))
+            request.scope["headers"] = headers
+    return await call_next(request)
+
 @app.get("/", include_in_schema=False)
 def dashboard():
     return FileResponse(Path(__file__).parent / "static" / "index.html")
+
+@app.get("/employee.html", include_in_schema=False)
+def employee_page():
+    return FileResponse(Path(__file__).parent / "static" / "employee.html")
 
 admin_db_generator = get_db()
 db = next(admin_db_generator)
@@ -76,6 +96,38 @@ try:
         db.commit()
 finally:
     admin_db_generator.close()
+
+employee_seed_db_generator = get_db()
+db = next(employee_seed_db_generator)
+try:
+    rahul = db.query(models.Employee).filter_by(employee_code="rahul").first()
+    if rahul is None:
+        db.add(models.Employee(
+            employee_code="rahul",
+            full_name="Rahul",
+            password_hash=security.hash_password("rahul@123"),
+            is_active=True,
+        ))
+        db.commit()
+    else:
+        changed = False
+        if not rahul.is_active:
+            rahul.is_active = True
+            changed = True
+        try:
+            has_seed_password = security.verify_password("rahul@123", rahul.password_hash)
+        except Exception:
+            has_seed_password = False
+        if not has_seed_password:
+            rahul.password_hash = security.hash_password("rahul@123")
+            changed = True
+        if rahul.full_name != "Rahul":
+            rahul.full_name = "Rahul"
+            changed = True
+        if changed:
+            db.commit()
+finally:
+    employee_seed_db_generator.close()
 
 @app.get("/health")
 def health_check():
@@ -180,6 +232,16 @@ def refresh_token(token: str):
     )
     return {"access_token": new_access, "token_type": "bearer"}
 
+@app.post("/api/auth/employee-location-token")
+def employee_location_token(user: dict = Depends(security.require_employee)):
+    # Median posts while the page JavaScript is paused, so issue a shift-length
+    # employee access JWT instead of the regular one-hour interactive token.
+    token = security.create_token(
+        {"sub": user["sub"], "role": "EMPLOYEE", "name": user.get("name", "")},
+        timedelta(hours=12), "access",
+    )
+    return {"access_token": token, "token_type": "bearer", "expires_in": 12 * 60 * 60}
+
 @app.post("/api/auth/logout")
 def logout(user: dict = Depends(security.get_current_user), db: Session = Depends(get_db)):
     db.add(models.AuditLog(actor_type=user["role"], actor_id=int(user["sub"]), action="LOGOUT"))
@@ -256,6 +318,88 @@ async def update_location(point: schemas.LocationPointIn, user: dict = Depends(s
     })
     return {"status": "ok", "ack_id": point.client_point_id}
 
+@app.post("/api/location/median")
+async def update_median_locations(
+    payload: schemas.MedianLocationBatchIn,
+    user: dict = Depends(security.require_employee),
+    db: Session = Depends(get_db),
+):
+    employee_id = int(user["sub"])
+    if not payload.locations:
+        return {"status": "ok", "count": 0}
+
+    active_session = db.query(models.TrackingSession).filter_by(
+        employee_id=employee_id, status="TRACKING_ACTIVE"
+    ).order_by(models.TrackingSession.id.desc()).first()
+    if active_session is None:
+        raise HTTPException(status_code=409, detail="No active tracking shift")
+
+    points = sorted(payload.locations, key=lambda item: item.timestamp)
+    normalized = []
+    for point in points:
+        recorded_at = datetime.fromtimestamp(point.timestamp, timezone.utc).replace(tzinfo=None)
+        fingerprint = f"{point.timestamp:.6f}:{point.latitude:.7f}:{point.longitude:.7f}"
+        normalized.append({
+            "employee_id": employee_id,
+            "session_id": active_session.id,
+            "client_point_id": hashlib.sha256(fingerprint.encode("utf-8")).hexdigest(),
+            "latitude": point.latitude,
+            "longitude": point.longitude,
+            "accuracy": point.horizontal_accuracy,
+            "speed": point.speed,
+            "bearing": point.bearing,
+            "altitude": point.altitude,
+            "battery_pct": None,
+            "connectivity_status": "ONLINE",
+            "permission_status": "GRANTED",
+            "recorded_at": recorded_at,
+        })
+
+    stmt = pg_insert(models.LocationHistory).values(normalized).on_conflict_do_nothing(
+        constraint="uq_emp_client_point"
+    )
+    db.execute(stmt)
+    newest = normalized[-1]
+    latest = db.query(models.LatestLocation).filter_by(employee_id=employee_id).first()
+    if latest is None or newest["recorded_at"] >= latest.recorded_at:
+        db.merge(models.LatestLocation(
+            employee_id=employee_id,
+            session_id=active_session.id,
+            latitude=newest["latitude"],
+            longitude=newest["longitude"],
+            accuracy=newest["accuracy"],
+            speed=newest["speed"],
+            bearing=newest["bearing"],
+            altitude=newest["altitude"],
+            battery_pct=None,
+            connectivity_status="ONLINE",
+            permission_status="GRANTED",
+            recorded_at=newest["recorded_at"],
+            updated_at=datetime.utcnow(),
+        ))
+    db.merge(models.DeviceStatus(
+        employee_id=employee_id,
+        status="TRACKING_ACTIVE",
+        last_heartbeat_at=datetime.utcnow(),
+    ))
+    db.commit()
+
+    employee = db.query(models.Employee).filter_by(id=employee_id).first()
+    current_location = db.query(models.LatestLocation).filter_by(employee_id=employee_id).first()
+    await ws_manager.broadcast({
+        "type": "location_update",
+        "employee_id": employee_id,
+        "employee_code": employee.employee_code if employee else None,
+        "full_name": employee.full_name if employee else None,
+        "latitude": current_location.latitude if current_location else newest["latitude"],
+        "longitude": current_location.longitude if current_location else newest["longitude"],
+        "accuracy": current_location.accuracy if current_location else newest["accuracy"],
+        "battery_pct": None,
+        "status": "TRACKING_ACTIVE",
+        "recorded_at": current_location.recorded_at.isoformat() if current_location else newest["recorded_at"].isoformat(),
+    })
+    return {"status": "ok", "count": len(normalized)}
+
 @app.post("/api/location/bulk-upload")
 async def bulk_upload(payload: schemas.BulkLocationIn, user: dict = Depends(security.require_employee), db: Session = Depends(get_db)):
     emp_id = int(user["sub"])
@@ -302,6 +446,22 @@ def get_latest_locations(admin: dict = Depends(security.require_admin), db: Sess
         "recorded_at": loc.recorded_at.isoformat() if loc else None,
         "last_heartbeat_at": ds.last_heartbeat_at.isoformat() if ds else None,
     } for emp, loc, ds in rows]
+
+@app.get("/api/tracking/status")
+def employee_tracking_status(user: dict = Depends(security.require_employee), db: Session = Depends(get_db)):
+    employee_id = int(user["sub"])
+    device_status = db.query(models.DeviceStatus).filter_by(employee_id=employee_id).first()
+    latest = db.query(models.LatestLocation).filter_by(employee_id=employee_id).first()
+    status = device_status.status if device_status else "TRACKING_STOPPED"
+    return {
+        "employee_id": employee_id,
+        "full_name": user.get("name", "Employee"),
+        "status": status,
+        "latitude": latest.latitude if latest else None,
+        "longitude": latest.longitude if latest else None,
+        "accuracy": latest.accuracy if latest else None,
+        "recorded_at": latest.recorded_at.isoformat() if latest else None,
+    }
 
 
 @app.get("/api/location/reverse-geocode")

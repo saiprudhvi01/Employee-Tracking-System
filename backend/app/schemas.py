@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import List, Optional, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 class LoginRequest(BaseModel):
     identifier: str
@@ -39,6 +39,20 @@ class LocationPointIn(BaseModel):
 
 class BulkLocationIn(BaseModel):
     points: List[LocationPointIn] = Field(..., max_length=500)
+
+class MedianLocationPointIn(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    timestamp: float = Field(..., gt=0)
+    latitude: float = Field(..., ge=-90, le=90)
+    longitude: float = Field(..., ge=-180, le=180)
+    altitude: Optional[float] = None
+    horizontal_accuracy: Optional[float] = Field(None, alias="horizontalAccuracy")
+    speed: Optional[float] = None
+    bearing: Optional[float] = None
+
+class MedianLocationBatchIn(BaseModel):
+    locations: List[MedianLocationPointIn] = Field(..., max_length=500)
 
 class EmployeeCreate(BaseModel):
     employee_code: str
