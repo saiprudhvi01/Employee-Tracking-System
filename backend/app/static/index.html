@@ -140,7 +140,7 @@
       const safe = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
       const name = safe(item.full_name || item.employee_code || `Employee ${item.employee_id}`);
       const code = safe(item.employee_code || '');
-      const popup = `<b>${name}</b>${code ? `<br>${code}` : ''}<br>Status: ${safe(item.status)}<br>Battery: ${safe(item.battery_pct ?? 'N/A')}%<br>Updated: ${safe(item.recorded_at ?? '')}`;
+      const popup = `<b>${name}</b>${code ? `<br>${code}` : ''}<br>Status: ${safe(item.status)}<br>GPS: ${Number(item.latitude).toFixed(6)}, ${Number(item.longitude).toFixed(6)}<br>Accuracy: ${item.accuracy == null ? 'N/A' : `±${Number(item.accuracy).toFixed(0)} m`}<br>Battery: ${safe(item.battery_pct ?? 'N/A')}%<br>Last GPS fix: ${safe(item.recorded_at ?? '')}`;
       if (markers.has(item.employee_id)) markers.get(item.employee_id).setLatLng(point).setPopupContent(popup);
       else markers.set(item.employee_id, L.marker(point).addTo(map).bindPopup(popup));
     }
