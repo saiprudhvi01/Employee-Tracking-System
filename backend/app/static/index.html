@@ -103,13 +103,15 @@
         const locations = await locationsResponse.json();
         locations.forEach(mark);
         renderEmployees(locations);
-        const located = locations.filter(item => item.latitude != null && item.longitude != null);
+        const located = locations.filter(hasCoordinates);
         if (located.length) document.getElementById('map-waiting').style.display = 'none';
         if (!hasCenteredOnLocation && located.length) {
           const bounds = L.latLngBounds(located.map(item => [item.latitude, item.longitude]));
           if (located.length === 1) map.setView(bounds.getCenter(), 16);
           else map.fitBounds(bounds, { padding: [32, 32], maxZoom: 16 });
           hasCenteredOnLocation = true;
+        } else if (located.length === 1) {
+          keepLivePointVisible(located[0]);
         }
         document.getElementById('connection').textContent = located.length
           ? `Connected · ${located.length} location${located.length === 1 ? '' : 's'}`
@@ -117,9 +119,24 @@
       } catch (_) { document.getElementById('connection').textContent = 'Waiting for API'; }
     }
 
+    function hasCoordinates(item) {
+      return item.latitude != null && item.longitude != null &&
+        Number.isFinite(Number(item.latitude)) && Number.isFinite(Number(item.longitude)) &&
+        Number(item.latitude) >= -90 && Number(item.latitude) <= 90 &&
+        Number(item.longitude) >= -180 && Number(item.longitude) <= 180;
+    }
+
+    function keepLivePointVisible(item) {
+      const point = L.latLng(Number(item.latitude), Number(item.longitude));
+      if (!hasCenteredOnLocation || !map.getBounds().contains(point)) {
+        map.setView(point, 16);
+        hasCenteredOnLocation = true;
+      }
+    }
+
     function mark(item) {
-      if (item.latitude == null || item.longitude == null || !Number.isFinite(Number(item.latitude)) || !Number.isFinite(Number(item.longitude))) return;
-      const point = [item.latitude, item.longitude];
+      if (!hasCoordinates(item)) return;
+      const point = [Number(item.latitude), Number(item.longitude)];
       const safe = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
       const name = safe(item.full_name || item.employee_code || `Employee ${item.employee_id}`);
       const code = safe(item.employee_code || '');
@@ -148,13 +165,10 @@
       socket.onmessage = event => {
         const message = JSON.parse(event.data);
         if (message.type === 'location_update') {
-          if (message.latitude != null && message.longitude != null && Number.isFinite(Number(message.latitude)) && Number.isFinite(Number(message.longitude))) {
+          if (hasCoordinates(message)) {
             document.getElementById('map-waiting').style.display = 'none';
             mark(message);
-          }
-          if (!hasCenteredOnLocation && message.latitude != null && message.longitude != null) {
-            map.setView([message.latitude, message.longitude], 16);
-            hasCenteredOnLocation = true;
+            if (markers.size === 1) keepLivePointVisible(message);
           }
         }
       };
