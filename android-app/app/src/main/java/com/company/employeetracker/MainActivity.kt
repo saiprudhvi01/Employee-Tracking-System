@@ -11,6 +11,11 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.LinearLayout
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.text.format.DateFormat
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -25,7 +30,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var startButton: Button
     private lateinit var employeeNameInput: EditText
+    private lateinit var trackingPanel: LinearLayout
+    private lateinit var gpsFixText: TextView
+    private lateinit var savedEmployeeName: TextView
+    private lateinit var stopButton: Button
     private var pendingStart = false
+    private val locationReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            showLocationFix(intent.getDoubleExtra("latitude", 0.0), intent.getDoubleExtra("longitude", 0.0), intent.getFloatExtra("accuracy", 0f), intent.getLongExtra("time", 0L))
+        }
+    }
 
     private companion object {
         private const val PERMISSION_REQUEST_CODE = 1001
@@ -43,15 +57,75 @@ class MainActivity : AppCompatActivity() {
         statusText = findViewById(R.id.statusText)
         startButton = findViewById(R.id.startButton)
         employeeNameInput = findViewById(R.id.employeeNameInput)
+        trackingPanel = findViewById(R.id.trackingPanel)
+        gpsFixText = findViewById(R.id.gpsFixText)
+        savedEmployeeName = findViewById(R.id.savedEmployeeName)
+        stopButton = findViewById(R.id.stopButton)
         startButton.setOnClickListener {
             pendingStart = true
             continuePermissionFlow()
         }
+        stopButton.setOnClickListener { stopTracking() }
         lifecycleScope.launch {
             if (TokenManager.isLoggedIn()) {
                 employeeNameInput.setText(TokenManager.getUserName().orEmpty())
-                statusText.text = "Location sharing is enabled. Tracking runs while permission remains granted."
-                startButton.text = "Resume tracking"
+                val state = getSharedPreferences("tracking_state", MODE_PRIVATE)
+                if (state.getBoolean("active", false)) {
+                    showTrackingActive(TokenManager.getUserName().orEmpty())
+                    val time = state.getLong("last_fix_time", 0L)
+                    if (time > 0L) showLocationFix(
+                        java.lang.Double.longBitsToDouble(state.getLong("last_latitude_bits", 0L)),
+                        java.lang.Double.longBitsToDouble(state.getLong("last_longitude_bits", 0L)),
+                        state.getFloat("last_accuracy", 0f), time
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter(LocationForegroundService.ACTION_LOCATION_UPDATE)
+        ContextCompat.registerReceiver(this, locationReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    override fun onStop() {
+        unregisterReceiver(locationReceiver)
+        super.onStop()
+    }
+
+    private fun showTrackingActive(name: String) {
+        statusText.visibility = android.view.View.GONE
+        employeeNameInput.visibility = android.view.View.GONE
+        startButton.visibility = android.view.View.GONE
+        trackingPanel.visibility = android.view.View.VISIBLE
+        savedEmployeeName.text = "Employee: $name"
+    }
+
+    private fun showLocationFix(latitude: Double, longitude: Double, accuracy: Float, time: Long) {
+        if (time <= 0L) return
+        val formattedTime = DateFormat.format("yyyy-MM-dd HH:mm:ss", time)
+        gpsFixText.text = "Last GPS fix: $formattedTime\nAccuracy: ±${accuracy.toInt()} m\nLatitude: ${"%.6f".format(java.util.Locale.US, latitude)}\nLongitude: ${"%.6f".format(java.util.Locale.US, longitude)}"
+    }
+
+    private fun stopTracking() {
+        stopButton.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val response = RetrofitClient.apiService.stopTracking()
+                if (!response.isSuccessful) error("Could not stop tracking (${response.code()})")
+                stopService(Intent(this@MainActivity, LocationForegroundService::class.java))
+                getSharedPreferences("tracking_state", MODE_PRIVATE).edit().putBoolean("active", false).apply()
+                trackingPanel.visibility = android.view.View.GONE
+                statusText.visibility = android.view.View.VISIBLE
+                employeeNameInput.visibility = android.view.View.VISIBLE
+                startButton.visibility = android.view.View.VISIBLE
+                statusText.text = "Tracking stopped. Your saved name is ready to use again."
+                startButton.text = "Start Tracking"
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, "Could not stop tracking: ${e.message}", Toast.LENGTH_LONG).show()
+            } finally {
+                stopButton.isEnabled = true
             }
         }
     }
@@ -128,8 +202,8 @@ class MainActivity : AppCompatActivity() {
                     putExtra(LocationForegroundService.EXTRA_SESSION_ID, response.body()!!.session_id)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
-                statusText.text = "Location sharing is active. The ongoing Android notification shows when tracking is running."
-                startButton.text = "Save name / tracking active"
+                getSharedPreferences("tracking_state", MODE_PRIVATE).edit().putBoolean("active", true).apply()
+                showTrackingActive(user.name)
             } catch (e: Exception) {
                 Toast.makeText(this@MainActivity, "Tracking could not start: ${e.message}", Toast.LENGTH_LONG).show()
             }

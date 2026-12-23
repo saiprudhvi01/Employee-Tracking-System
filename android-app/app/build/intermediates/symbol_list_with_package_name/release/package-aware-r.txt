@@ -3290,7 +3290,7 @@ id edit_query
 id edit_text_id
 id elastic
 id embed
-id employeeCodeInput
+id employeeNameInput
 id end
 id endToStart
 id enterAlways
@@ -3318,6 +3318,7 @@ id fullscreen_header
 id ghost_view
 id ghost_view_holder
 id gone
+id gpsFixText
 id graph
 id graph_wrap
 id group_divider
@@ -3358,9 +3359,6 @@ id line3
 id linear
 id listMode
 id list_item
-id loginButton
-id loginContainer
-id logoutButton
 id m3_side_sheet
 id marquee
 id masked
@@ -3465,7 +3463,6 @@ id parent
 id parentPanel
 id parentRelative
 id parent_matrix
-id passwordInput
 id password_toggle
 id path
 id pathRelative
@@ -3490,6 +3487,7 @@ id rounded
 id row_index_key
 id save_non_transition_alpha
 id save_overlay_view
+id savedEmployeeName
 id sawtooth
 id scale
 id screen
@@ -3585,12 +3583,14 @@ id textinput_suffix_text
 id time
 id title
 id titleDividerNoCustom
+id titleText
 id title_template
 id toggle
 id top
 id topPanel
 id touch_outside
-id trackingContainer
+id trackingBadge
+id trackingPanel
 id transitionToEnd
 id transitionToStart
 id transition_current_scene

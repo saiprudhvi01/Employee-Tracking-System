@@ -1,14 +1,14 @@
 R_DEF: Internal format may change without notice
 local
-id employeeCodeInput
-id loginButton
-id loginContainer
-id logoutButton
-id passwordInput
+id employeeNameInput
+id gpsFixText
+id savedEmployeeName
 id startButton
 id statusText
 id stopButton
-id trackingContainer
+id titleText
+id trackingBadge
+id trackingPanel
 layout activity_main
 string app_name
 style Theme.Material3.DayNight

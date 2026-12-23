@@ -34,6 +34,7 @@ class LocationForegroundService : Service() {
         const val NOTIFICATION_ID = 1001
         const val ACTION_START = "ACTION_START"
         const val EXTRA_SESSION_ID = "EXTRA_SESSION_ID"
+        const val ACTION_LOCATION_UPDATE = "com.company.employeetracker.LOCATION_UPDATE"
     }
 
     override fun onCreate() {
@@ -50,7 +51,7 @@ class LocationForegroundService : Service() {
                 ?: getSharedPreferences("tracking_state", Context.MODE_PRIVATE).getInt("session_id", -1).takeIf { it > 0 }
             if (suppliedSessionId > 0) {
                 getSharedPreferences("tracking_state", Context.MODE_PRIVATE).edit()
-                    .putInt("session_id", suppliedSessionId).apply()
+                    .putInt("session_id", suppliedSessionId).putBoolean("active", true).apply()
             }
             startForeground(NOTIFICATION_ID, buildNotification("Location sharing is active. Android shows this notification while tracking."))
             serviceScope.launch {
@@ -92,6 +93,20 @@ class LocationForegroundService : Service() {
                     "device_status" to if (gpsEnabled) "TRACKING_ACTIVE" else "GPS_DISABLED",
                     "recorded_at" to Instant.ofEpochMilli(loc.time).toString()
                 )
+                val fixIntent = Intent(ACTION_LOCATION_UPDATE).apply {
+                    setPackage(packageName)
+                    putExtra("latitude", loc.latitude)
+                    putExtra("longitude", loc.longitude)
+                    putExtra("accuracy", loc.accuracy)
+                    putExtra("time", loc.time)
+                }
+                getSharedPreferences("tracking_state", Context.MODE_PRIVATE).edit()
+                    .putLong("last_latitude_bits", java.lang.Double.doubleToRawLongBits(loc.latitude))
+                    .putLong("last_longitude_bits", java.lang.Double.doubleToRawLongBits(loc.longitude))
+                    .putFloat("last_accuracy", loc.accuracy)
+                    .putLong("last_fix_time", loc.time)
+                    .apply()
+                sendBroadcast(fixIntent)
                 serviceScope.launch { sendOrQueueLocation(payload) }
             }
         }

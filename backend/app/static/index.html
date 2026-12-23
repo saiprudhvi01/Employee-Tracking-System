@@ -17,7 +17,9 @@
     .stats { display:flex; gap:12px; padding:12px 20px; flex-wrap:wrap; background:#f8fafc; }
     .stat { min-width:130px; padding:10px 14px; background:white; border:1px solid #e2e8f0; border-radius:8px; }
     .stat b { display:block; font-size:1.3rem; }
+    #map-wrap { position:relative; }
     #map { height:65vh; min-height:360px; }
+    #map-waiting { position:absolute; z-index:500; inset:0; display:flex; align-items:center; justify-content:center; padding:20px; background:rgba(248,250,252,.82); color:#334155; font-size:1.1rem; text-align:center; pointer-events:none; }
     .employee-list { padding:12px 20px 24px; }
     table { width:100%; border-collapse:collapse; text-align:left; }
     th,td { padding:10px; border-bottom:1px solid #e2e8f0; }
@@ -42,7 +44,7 @@
       <div class="stat">GPS off<b id="gps">0</b></div>
       <div class="stat">Offline<b id="offline">0</b></div>
     </section>
-    <div id="map"></div>
+    <div id="map-wrap"><div id="map"></div><div id="map-waiting">Waiting for live GPS location…</div></div>
     <section class="employee-list">
       <h2>Employees</h2>
       <table>
@@ -63,7 +65,7 @@
     function showDashboard() {
       document.getElementById('login').style.display = 'none';
       document.getElementById('dashboard').style.display = 'block';
-      map = L.map('map').setView([17.385, 78.4867], 12);
+      map = L.map('map').setView([20, 0], 2);
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap contributors' }).addTo(map);
       refresh();
       connect();
@@ -102,6 +104,7 @@
         locations.forEach(mark);
         renderEmployees(locations);
         const located = locations.filter(item => item.latitude != null && item.longitude != null);
+        if (located.length) document.getElementById('map-waiting').style.display = 'none';
         if (!hasCenteredOnLocation && located.length) {
           const bounds = L.latLngBounds(located.map(item => [item.latitude, item.longitude]));
           if (located.length === 1) map.setView(bounds.getCenter(), 16);
@@ -115,7 +118,7 @@
     }
 
     function mark(item) {
-      if (item.latitude == null || item.longitude == null) return;
+      if (item.latitude == null || item.longitude == null || !Number.isFinite(Number(item.latitude)) || !Number.isFinite(Number(item.longitude))) return;
       const point = [item.latitude, item.longitude];
       const safe = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
       const name = safe(item.full_name || item.employee_code || `Employee ${item.employee_id}`);
@@ -145,7 +148,10 @@
       socket.onmessage = event => {
         const message = JSON.parse(event.data);
         if (message.type === 'location_update') {
-          mark(message);
+          if (message.latitude != null && message.longitude != null && Number.isFinite(Number(message.latitude)) && Number.isFinite(Number(message.longitude))) {
+            document.getElementById('map-waiting').style.display = 'none';
+            mark(message);
+          }
           if (!hasCenteredOnLocation && message.latitude != null && message.longitude != null) {
             map.setView([message.latitude, message.longitude], 16);
             hasCenteredOnLocation = true;
