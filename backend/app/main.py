@@ -16,6 +16,18 @@ from app.database import get_db, Base, engine
 from app import models, schemas, security
 from app.ws_manager import ws_manager
 
+def displayed_device_status(device_status: Optional[models.DeviceStatus], now: Optional[datetime] = None) -> str:
+    if device_status is None:
+        return "OFFLINE"
+    current_time = now or datetime.utcnow()
+    if (
+        device_status.status == "TRACKING_ACTIVE"
+        and device_status.last_heartbeat_at is not None
+        and (current_time - device_status.last_heartbeat_at).total_seconds() > settings.STALE_THRESHOLD_SECONDS
+    ):
+        return "OFFLINE"
+    return device_status.status
+
 Base.metadata.create_all(bind=engine)
 
 limiter = Limiter(key_func=get_remote_address)
@@ -84,6 +96,38 @@ def register_device(request: Request, body: schemas.DeviceRegisterRequest, db: S
         access_token=access, refresh_token=refresh, role="EMPLOYEE",
         user_id=employee.id, name=employee.full_name,
     )
+
+@app.post("/api/device/status")
+async def report_device_status(
+    body: schemas.DeviceStatusUpdate,
+    user: dict = Depends(security.require_employee),
+    db: Session = Depends(get_db),
+):
+    employee_id = int(user["sub"])
+    status = db.query(models.DeviceStatus).filter_by(employee_id=employee_id).first()
+    previous_status = status.status if status else None
+    if status is None:
+        status = models.DeviceStatus(employee_id=employee_id, status=body.device_status)
+        db.add(status)
+    else:
+        status.status = body.device_status
+        status.last_heartbeat_at = datetime.utcnow()
+    if body.device_status in ("GPS_DISABLED", "PERMISSION_DENIED") and previous_status != body.device_status:
+        db.add(models.Alert(
+            employee_id=employee_id,
+            alert_type=body.device_status,
+            message=f"Device reported {body.device_status}",
+        ))
+    db.commit()
+    employee = db.query(models.Employee).filter_by(id=employee_id).first()
+    await ws_manager.broadcast({
+        "type": "status_change",
+        "employee_id": employee_id,
+        "employee_code": employee.employee_code if employee else None,
+        "full_name": employee.full_name if employee else None,
+        "status": body.device_status,
+    })
+    return {"status": body.device_status}
 
 @app.post("/api/auth/login", response_model=schemas.TokenResponse)
 @limiter.limit("10/minute")
@@ -232,7 +276,7 @@ def get_latest_locations(admin: dict = Depends(security.require_admin), db: Sess
         .filter(models.Employee.is_active == True).all()
     return [{
         "employee_id": emp.id, "employee_code": emp.employee_code, "full_name": emp.full_name,
-        "status": ds.status if ds else "OFFLINE",
+        "status": displayed_device_status(ds),
         "battery_pct": loc.battery_pct if loc else (ds.battery_pct if ds else None),
         "latitude": loc.latitude if loc else None, "longitude": loc.longitude if loc else None,
         "accuracy": loc.accuracy if loc else None,
@@ -278,12 +322,13 @@ def create_employee(body: schemas.EmployeeCreate, admin: dict = Depends(security
 def dashboard_summary(admin: dict = Depends(security.require_admin), db: Session = Depends(get_db)):
     total = db.query(models.Employee).filter_by(is_active=True).count()
     statuses = db.query(models.DeviceStatus).all()
+    displayed_statuses = [displayed_device_status(status) for status in statuses]
     return {
         "total_employees": total,
-        "tracking_active": sum(1 for s in statuses if s.status == "TRACKING_ACTIVE"),
-        "gps_disabled": sum(1 for s in statuses if s.status == "GPS_DISABLED"),
-        "permission_denied": sum(1 for s in statuses if s.status == "PERMISSION_DENIED"),
-        "offline": sum(1 for s in statuses if s.status == "OFFLINE"),
+        "tracking_active": sum(1 for status in displayed_statuses if status == "TRACKING_ACTIVE"),
+        "gps_disabled": sum(1 for status in displayed_statuses if status == "GPS_DISABLED"),
+        "permission_denied": sum(1 for status in displayed_statuses if status == "PERMISSION_DENIED"),
+        "offline": sum(1 for status in displayed_statuses if status == "OFFLINE"),
     }
 
 @app.get("/api/admin/alerts")

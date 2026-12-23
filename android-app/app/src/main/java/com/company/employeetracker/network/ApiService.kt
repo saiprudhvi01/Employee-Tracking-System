@@ -12,6 +12,9 @@ interface ApiService {
     
     @POST("/api/tracking/start")
     suspend fun startTracking(): Response<TrackingStartResponse>
+
+    @POST("/api/device/status")
+    suspend fun reportDeviceStatus(@Body request: DeviceStatusUpdate): Response<Map<String, String>>
     
     @POST("/api/tracking/stop")
     suspend fun stopTracking(@Query("reason") reason: String = "SHIFT_END"): Response<TrackingStopResponse>
@@ -24,6 +27,7 @@ interface ApiService {
 }
 
 data class DeviceRegistrationRequest(val device_id: String, val full_name: String)
+data class DeviceStatusUpdate(val device_status: String)
 
 data class BulkUploadResponse(
     val acked_ids: List<String>,

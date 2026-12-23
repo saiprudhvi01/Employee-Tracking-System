@@ -17,7 +17,11 @@
     .stats { display:flex; gap:12px; padding:12px 20px; flex-wrap:wrap; background:#f8fafc; }
     .stat { min-width:130px; padding:10px 14px; background:white; border:1px solid #e2e8f0; border-radius:8px; }
     .stat b { display:block; font-size:1.3rem; }
-    #map { height:calc(100vh - 120px); min-height:360px; }
+    #map { height:65vh; min-height:360px; }
+    .employee-list { padding:12px 20px 24px; }
+    table { width:100%; border-collapse:collapse; text-align:left; }
+    th,td { padding:10px; border-bottom:1px solid #e2e8f0; }
+    .status-off { color:#b91c1c; font-weight:600; }
   </style>
 </head>
 <body>
@@ -39,6 +43,13 @@
       <div class="stat">Offline<b id="offline">0</b></div>
     </section>
     <div id="map"></div>
+    <section class="employee-list">
+      <h2>Employees</h2>
+      <table>
+        <thead><tr><th>Name</th><th>Status</th><th>Last location update</th></tr></thead>
+        <tbody id="employee-rows"></tbody>
+      </table>
+    </section>
   </main>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
@@ -89,6 +100,7 @@
         document.getElementById('offline').textContent = summary.offline;
         const locations = await locationsResponse.json();
         locations.forEach(mark);
+        renderEmployees(locations);
         const located = locations.filter(item => item.latitude != null && item.longitude != null);
         if (!hasCenteredOnLocation && located.length) {
           const bounds = L.latLngBounds(located.map(item => [item.latitude, item.longitude]));
@@ -111,6 +123,21 @@
       const popup = `<b>${name}</b>${code ? `<br>${code}` : ''}<br>Status: ${safe(item.status)}<br>Battery: ${safe(item.battery_pct ?? 'N/A')}%<br>Updated: ${safe(item.recorded_at ?? '')}`;
       if (markers.has(item.employee_id)) markers.get(item.employee_id).setLatLng(point).setPopupContent(popup);
       else markers.set(item.employee_id, L.marker(point).addTo(map).bindPopup(popup));
+    }
+
+    function renderEmployees(locations) {
+      const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+      const label = status => ({
+        TRACKING_ACTIVE: 'Sharing location',
+        GPS_DISABLED: 'Location off',
+        PERMISSION_DENIED: 'Permission off',
+        OFFLINE: 'Offline'
+      }[status] || status || 'Offline');
+      document.getElementById('employee-rows').innerHTML = locations.map(item => {
+        const status = label(item.status);
+        const safeStatus = escape(status);
+        return `<tr><td>${escape(item.full_name || item.employee_code || `Employee ${item.employee_id}`)}</td><td class="${status === 'Location off' || status === 'Permission off' ? 'status-off' : ''}">${safeStatus}</td><td>${escape(item.recorded_at || 'No location received')}</td></tr>`;
+      }).join('');
     }
 
     function connect() {

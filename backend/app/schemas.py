@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Literal
 from pydantic import BaseModel, Field
 
 class LoginRequest(BaseModel):
@@ -10,6 +10,9 @@ class LoginRequest(BaseModel):
 class DeviceRegisterRequest(BaseModel):
     device_id: str = Field(..., min_length=8, max_length=64)
     full_name: str = Field(..., min_length=1, max_length=120)
+
+class DeviceStatusUpdate(BaseModel):
+    device_status: Literal["TRACKING_ACTIVE", "GPS_DISABLED", "PERMISSION_DENIED"]
 
 class TokenResponse(BaseModel):
     access_token: str

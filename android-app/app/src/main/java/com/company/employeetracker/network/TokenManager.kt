@@ -44,6 +44,10 @@ object TokenManager {
     suspend fun getToken(): String? {
         return dataStore.data.map { it[ACCESS_TOKEN_KEY] }.first()
     }
+
+    suspend fun refreshCachedToken() {
+        cachedToken = getToken()
+    }
     
     fun getCachedToken(): String? {
         return cachedToken

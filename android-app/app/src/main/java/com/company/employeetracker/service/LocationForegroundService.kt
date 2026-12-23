@@ -11,6 +11,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.company.employeetracker.network.LocationPoint
 import com.company.employeetracker.network.RetrofitClient
+import com.company.employeetracker.network.DeviceStatusUpdate
+import com.company.employeetracker.network.TokenManager
 import com.google.android.gms.location.*
 import kotlinx.coroutines.*
 import java.io.IOException
@@ -24,6 +26,8 @@ class LocationForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeSessionId: Int? = null
     private var updatesRequested = false
+    private var statusMonitorJob: Job? = null
+    private var lastReportedDeviceStatus: String? = null
 
     companion object {
         const val CHANNEL_ID = "employee_tracking_channel"
@@ -35,15 +39,24 @@ class LocationForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         fusedClient = LocationServices.getFusedLocationProviderClient(this)
+        TokenManager.init(this)
         createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_START -> {
-                activeSessionId = intent.getIntExtra(EXTRA_SESSION_ID, -1).takeIf { it > 0 }
-                startForeground(NOTIFICATION_ID, buildNotification("Location sharing is active. Android shows this notification while tracking."))
+        if (intent?.action == ACTION_START || intent == null) {
+            val suppliedSessionId = intent?.getIntExtra(EXTRA_SESSION_ID, -1) ?: -1
+            activeSessionId = suppliedSessionId.takeIf { it > 0 }
+                ?: getSharedPreferences("tracking_state", Context.MODE_PRIVATE).getInt("session_id", -1).takeIf { it > 0 }
+            if (suppliedSessionId > 0) {
+                getSharedPreferences("tracking_state", Context.MODE_PRIVATE).edit()
+                    .putInt("session_id", suppliedSessionId).apply()
+            }
+            startForeground(NOTIFICATION_ID, buildNotification("Location sharing is active. Android shows this notification while tracking."))
+            serviceScope.launch {
+                TokenManager.refreshCachedToken()
                 beginLocationUpdates()
+                startStatusMonitor()
             }
         }
         return START_STICKY
@@ -53,7 +66,6 @@ class LocationForegroundService : Service() {
         if (updatesRequested) return
         val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!hasFine) {
-            reportStatus("PERMISSION_DENIED")
             return
         }
 
@@ -112,6 +124,41 @@ class LocationForegroundService : Service() {
     private fun getBatteryPercentage(): Int {
         val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+    }
+
+    private fun startStatusMonitor() {
+        statusMonitorJob?.cancel()
+        statusMonitorJob = serviceScope.launch {
+            while (isActive) {
+                val hasFine = ContextCompat.checkSelfPermission(
+                    this@LocationForegroundService,
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                ) == PackageManager.PERMISSION_GRANTED
+                val status = when {
+                    !hasFine -> "PERMISSION_DENIED"
+                    !isGpsEnabled() -> "GPS_DISABLED"
+                    else -> "TRACKING_ACTIVE"
+                }
+                if (status != lastReportedDeviceStatus) {
+                    try {
+                        val response = RetrofitClient.apiService.reportDeviceStatus(DeviceStatusUpdate(status))
+                        if (response.isSuccessful) {
+                            lastReportedDeviceStatus = status
+                            val message = when (status) {
+                                "GPS_DISABLED" -> "Location is off on this device. Turn on GPS to resume sharing."
+                                "PERMISSION_DENIED" -> "Location permission was removed. Sharing is paused."
+                                else -> "Location sharing is active. Android shows this notification while tracking."
+                            }
+                            getSystemService(NotificationManager::class.java)
+                                .notify(NOTIFICATION_ID, buildNotification(message))
+                        }
+                    } catch (_: Exception) {
+                        // Retry the current status on the next monitoring interval.
+                    }
+                }
+                delay(15_000L)
+            }
+        }
     }
 
     private suspend fun sendOrQueueLocation(payload: Map<String, Any?>) {
@@ -183,13 +230,10 @@ class LocationForegroundService : Service() {
         // TODO: Implement Room database integration for offline queue
     }
 
-    private fun reportStatus(status: String) {
-        // Update persistent notification & notify backend if connected
-    }
-
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        if (::locationCallback.isInitialized) fusedClient.removeLocationUpdates(locationCallback)
         serviceScope.cancel()
         super.onDestroy()
     }

@@ -21,6 +21,7 @@
             android:name=".service.LocationForegroundService"
             android:enabled="true"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="location" />
     </application>
 </manifest>
