@@ -7,6 +7,9 @@ class LoginRequest(BaseModel):
     password: str
     role: str = "EMPLOYEE"
 
+class DeviceRegisterRequest(BaseModel):
+    device_id: str = Field(..., min_length=8, max_length=64)
+
 class TokenResponse(BaseModel):
     access_token: str
     refresh_token: str

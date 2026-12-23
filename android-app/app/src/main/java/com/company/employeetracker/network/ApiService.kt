@@ -4,6 +4,9 @@ import retrofit2.Response
 import retrofit2.http.*
 
 interface ApiService {
+    @POST("/api/device/register")
+    suspend fun registerDevice(@Body request: DeviceRegistrationRequest): Response<TokenResponse>
+
     @POST("/api/auth/login")
     suspend fun login(@Body request: LoginRequest): Response<TokenResponse>
     
@@ -19,6 +22,8 @@ interface ApiService {
     @POST("/api/location/bulk-upload")
     suspend fun bulkUpload(@Body points: List<LocationPoint>): Response<BulkUploadResponse>
 }
+
+data class DeviceRegistrationRequest(val device_id: String)
 
 data class BulkUploadResponse(
     val acked_ids: List<String>,

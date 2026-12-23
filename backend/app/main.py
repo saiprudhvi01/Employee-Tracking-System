@@ -1,6 +1,9 @@
 from datetime import datetime, timedelta
+import secrets
+from pathlib import Path
 from typing import Optional
 from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, Request
+from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -28,9 +31,53 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.get("/", include_in_schema=False)
+def dashboard():
+    return FileResponse(Path(__file__).parent / "static" / "index.html")
+
+admin_db_generator = get_db()
+db = next(admin_db_generator)
+try:
+    if not db.query(models.Administrator).filter_by(username=settings.ADMIN_USERNAME).first():
+        db.add(models.Administrator(
+            username=settings.ADMIN_USERNAME,
+            full_name="Administrator",
+            password_hash=security.hash_password(settings.ADMIN_PASSWORD),
+        ))
+        db.commit()
+finally:
+    admin_db_generator.close()
+
 @app.get("/health")
 def health_check():
     return {"status": "ok", "timestamp": datetime.utcnow().isoformat()}
+
+@app.post("/api/device/register", response_model=schemas.TokenResponse)
+@limiter.limit("30/hour")
+def register_device(request: Request, body: schemas.DeviceRegisterRequest, db: Session = Depends(get_db)):
+    code = "DEVICE-" + body.device_id
+    employee = db.query(models.Employee).filter_by(employee_code=code).first()
+    if employee is None:
+        employee = models.Employee(
+            employee_code=code,
+            full_name=f"Employee {body.device_id[-6:]}",
+            password_hash=security.hash_password(secrets.token_urlsafe(32)),
+        )
+        db.add(employee)
+        db.commit()
+        db.refresh(employee)
+    access = security.create_token(
+        {"sub": str(employee.id), "role": "EMPLOYEE", "name": employee.full_name},
+        timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES), "access",
+    )
+    refresh = security.create_token(
+        {"sub": str(employee.id), "role": "EMPLOYEE"},
+        timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS), "refresh",
+    )
+    return schemas.TokenResponse(
+        access_token=access, refresh_token=refresh, role="EMPLOYEE",
+        user_id=employee.id, name=employee.full_name,
+    )
 
 @app.post("/api/auth/login", response_model=schemas.TokenResponse)
 @limiter.limit("10/minute")

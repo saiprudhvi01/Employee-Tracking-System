@@ -5,14 +5,16 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Button
-import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.company.employeetracker.network.DeviceRegistrationRequest
 import com.company.employeetracker.network.RetrofitClient
 import com.company.employeetracker.network.TokenManager
 import com.company.employeetracker.service.LocationForegroundService
@@ -21,207 +23,110 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var startButton: Button
-    private lateinit var stopButton: Button
-    private lateinit var loginButton: Button
-    private lateinit var logoutButton: Button
-    private lateinit var employeeCodeInput: EditText
-    private lateinit var passwordInput: EditText
-    private lateinit var loginContainer: android.view.View
-    private lateinit var trackingContainer: android.view.View
-    
-    private var sessionId: Int? = null
-    
+    private var pendingStart = false
+
     private companion object {
         private const val PERMISSION_REQUEST_CODE = 1001
-        private val REQUIRED_PERMISSIONS = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.ACCESS_BACKGROUND_LOCATION,
-                Manifest.permission.FOREGROUND_SERVICE,
-                Manifest.permission.POST_NOTIFICATIONS
-            )
-        } else {
-            arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.ACCESS_BACKGROUND_LOCATION,
-                Manifest.permission.FOREGROUND_SERVICE
-            )
-        }
+        private val FOREGROUND_PERMISSIONS = buildList {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+        }.toTypedArray()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-        
         TokenManager.init(this)
-        
         statusText = findViewById(R.id.statusText)
         startButton = findViewById(R.id.startButton)
-        stopButton = findViewById(R.id.stopButton)
-        loginButton = findViewById(R.id.loginButton)
-        logoutButton = findViewById(R.id.logoutButton)
-        employeeCodeInput = findViewById(R.id.employeeCodeInput)
-        passwordInput = findViewById(R.id.passwordInput)
-        loginContainer = findViewById(R.id.loginContainer)
-        trackingContainer = findViewById(R.id.trackingContainer)
-        
-        loginButton.setOnClickListener {
-            login()
-        }
-        
-        logoutButton.setOnClickListener {
-            logout()
-        }
-        
         startButton.setOnClickListener {
-            if (checkPermissions()) {
-                startTracking()
-            } else {
-                requestPermissions()
-            }
+            pendingStart = true
+            continuePermissionFlow()
         }
-        
-        stopButton.setOnClickListener {
-            stopTracking()
-        }
-        
-        checkLoginStatus()
-    }
-    
-    private fun checkLoginStatus() {
         lifecycleScope.launch {
             if (TokenManager.isLoggedIn()) {
-                showTrackingUI()
-            } else {
-                showLoginUI()
+                statusText.text = "Location sharing is enabled. Tracking runs while permission remains granted."
+                startButton.text = "Resume tracking"
             }
         }
     }
-    
-    private fun showLoginUI() {
-        loginContainer.visibility = android.view.View.VISIBLE
-        trackingContainer.visibility = android.view.View.GONE
+
+    private fun checkPermissions(): Boolean = foregroundPermissionsGranted() && backgroundPermissionGranted()
+
+    private fun foregroundPermissionsGranted(): Boolean = FOREGROUND_PERMISSIONS.all {
+        ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
     }
-    
-    private fun showTrackingUI() {
-        loginContainer.visibility = android.view.View.GONE
-        trackingContainer.visibility = android.view.View.VISIBLE
-        lifecycleScope.launch {
-            val userName = TokenManager.getUserName()
-            statusText.text = "Welcome, $userName\nStatus: Not Tracking"
-        }
-    }
-    
-    private fun login() {
-        val employeeCode = employeeCodeInput.text.toString()
-        val password = passwordInput.text.toString()
-        
-        if (employeeCode.isEmpty() || password.isEmpty()) {
-            Toast.makeText(this, "Please enter employee code and password", Toast.LENGTH_SHORT).show()
+
+    private fun backgroundPermissionGranted(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private fun continuePermissionFlow() {
+        if (!foregroundPermissionsGranted()) {
+            ActivityCompat.requestPermissions(this, FOREGROUND_PERMISSIONS, PERMISSION_REQUEST_CODE)
             return
         }
-        
-        lifecycleScope.launch {
-            try {
-                val response = RetrofitClient.apiService.login(
-                    com.company.employeetracker.network.LoginRequest(
-                        identifier = employeeCode,
-                        password = password,
-                        role = "EMPLOYEE"
-                    )
-                )
-                
-                if (response.isSuccessful && response.body() != null) {
-                    val tokenResponse = response.body()!!
-                    TokenManager.saveTokens(
-                        tokenResponse.access_token,
-                        tokenResponse.refresh_token,
-                        tokenResponse.user_id.toString(),
-                        tokenResponse.name
-                    )
-                    showTrackingUI()
-                    Toast.makeText(this@MainActivity, "Login successful", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this@MainActivity, "Login failed: ${response.message()}", Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: Exception) {
-                Toast.makeText(this@MainActivity, "Login error: ${e.message}", Toast.LENGTH_SHORT).show()
+        if (!backgroundPermissionGranted()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Toast.makeText(this, "Set Location access to Allow all the time to keep sharing in the background", Toast.LENGTH_LONG).show()
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            } else {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), PERMISSION_REQUEST_CODE)
             }
+            return
         }
+        pendingStart = false
+        startTracking()
     }
-    
-    private fun logout() {
-        lifecycleScope.launch {
-            TokenManager.clearTokens()
-            showLoginUI()
-            Toast.makeText(this@MainActivity, "Logged out", Toast.LENGTH_SHORT).show()
-        }
-    }
-    
-    private fun checkPermissions(): Boolean {
-        return REQUIRED_PERMISSIONS.all {
-            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
-        }
-    }
-    
-    private fun requestPermissions() {
-        ActivityCompat.requestPermissions(this, REQUIRED_PERMISSIONS, PERMISSION_REQUEST_CODE)
-    }
-    
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == PERMISSION_REQUEST_CODE) {
-            if (grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
-                startTracking()
-            } else {
-                Toast.makeText(this, "Permissions required for location tracking", Toast.LENGTH_LONG).show()
+            if (foregroundPermissionsGranted() && permissions.contains(Manifest.permission.ACCESS_BACKGROUND_LOCATION) && !backgroundPermissionGranted()) {
+                pendingStart = false
+                Toast.makeText(this, "Allow all the time location access to enable background sharing", Toast.LENGTH_LONG).show()
+            } else if (foregroundPermissionsGranted()) continuePermissionFlow()
+            else {
+                pendingStart = false
+                Toast.makeText(this, "Location and notification permissions are needed for continuous sharing", Toast.LENGTH_LONG).show()
             }
         }
     }
-    
+
+    override fun onResume() {
+        super.onResume()
+        if (pendingStart && checkPermissions()) {
+            pendingStart = false
+            startTracking()
+        }
+    }
+
     private fun startTracking() {
         lifecycleScope.launch {
             try {
+                if (TokenManager.getToken() == null) {
+                    val deviceId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
+                        ?: error("Could not identify this device")
+                    val registration = RetrofitClient.apiService.registerDevice(DeviceRegistrationRequest(deviceId))
+                    if (!registration.isSuccessful || registration.body() == null) {
+                        error("Device registration failed (${registration.code()})")
+                    }
+                    val user = registration.body()!!
+                    TokenManager.saveTokens(user.access_token, user.refresh_token, user.user_id.toString(), user.name)
+                }
+
                 val response = RetrofitClient.apiService.startTracking()
-                if (response.isSuccessful && response.body() != null) {
-                    sessionId = response.body()!!.session_id
-                    val intent = Intent(this@MainActivity, LocationForegroundService::class.java).apply {
-                        action = LocationForegroundService.ACTION_START
-                        putExtra(LocationForegroundService.EXTRA_SESSION_ID, sessionId ?: 1)
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        startForegroundService(intent)
-                    } else {
-                        startService(intent)
-                    }
-                    statusText.text = "Tracking Active"
-                    Toast.makeText(this@MainActivity, "Location tracking started", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this@MainActivity, "Failed to start tracking", Toast.LENGTH_SHORT).show()
+                if (!response.isSuccessful || response.body() == null) error("Could not start tracking (${response.code()})")
+                val intent = Intent(this@MainActivity, LocationForegroundService::class.java).apply {
+                    action = LocationForegroundService.ACTION_START
+                    putExtra(LocationForegroundService.EXTRA_SESSION_ID, response.body()!!.session_id)
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+                statusText.text = "Location sharing is active. The ongoing Android notification shows when tracking is running."
+                startButton.text = "Tracking active"
+                startButton.isEnabled = false
             } catch (e: Exception) {
-                Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-    
-    private fun stopTracking() {
-        lifecycleScope.launch {
-            try {
-                val response = RetrofitClient.apiService.stopTracking()
-                if (response.isSuccessful) {
-                    val intent = Intent(this@MainActivity, LocationForegroundService::class.java).apply {
-                        action = LocationForegroundService.ACTION_STOP
-                    }
-                    startService(intent)
-                    sessionId = null
-                    statusText.text = "Tracking Stopped"
-                    Toast.makeText(this@MainActivity, "Location tracking stopped", Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: Exception) {
-                Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "Tracking could not start: ${e.message}", Toast.LENGTH_LONG).show()
             }
         }
     }

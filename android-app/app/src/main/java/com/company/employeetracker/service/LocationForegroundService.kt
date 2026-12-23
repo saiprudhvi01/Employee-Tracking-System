@@ -23,12 +23,12 @@ class LocationForegroundService : Service() {
     private lateinit var locationCallback: LocationCallback
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeSessionId: Int? = null
+    private var updatesRequested = false
 
     companion object {
         const val CHANNEL_ID = "employee_tracking_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_START = "ACTION_START"
-        const val ACTION_STOP = "ACTION_STOP"
         const val EXTRA_SESSION_ID = "EXTRA_SESSION_ID"
     }
 
@@ -40,13 +40,9 @@ class LocationForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> {
-                stopTracking()
-                return START_NOT_STICKY
-            }
             ACTION_START -> {
                 activeSessionId = intent.getIntExtra(EXTRA_SESSION_ID, -1).takeIf { it > 0 }
-                startForeground(NOTIFICATION_ID, buildNotification("Location tracking is active during your shift."))
+                startForeground(NOTIFICATION_ID, buildNotification("Location sharing is active. Android shows this notification while tracking."))
                 beginLocationUpdates()
             }
         }
@@ -54,6 +50,7 @@ class LocationForegroundService : Service() {
     }
 
     private fun beginLocationUpdates() {
+        if (updatesRequested) return
         val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!hasFine) {
             reportStatus("PERMISSION_DENIED")
@@ -88,25 +85,15 @@ class LocationForegroundService : Service() {
         }
 
         fusedClient.requestLocationUpdates(request, locationCallback, Looper.getMainLooper())
-    }
-
-    private fun stopTracking() {
-        if (::locationCallback.isInitialized) fusedClient.removeLocationUpdates(locationCallback)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        updatesRequested = true
     }
 
     private fun buildNotification(text: String): Notification {
-        val stopIntent = Intent(this, LocationForegroundService::class.java).apply { action = ACTION_STOP }
-        val stopPending = PendingIntent.getService(
-            this, 0, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Employee Tracker")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setOngoing(true)
-            .addAction(0, "Stop Shift Tracking", stopPending)
             .build()
     }
 

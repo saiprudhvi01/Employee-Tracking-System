@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Employee Live Tracking</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 16px system-ui, sans-serif; color: #0f172a; }
+    header { display:flex; justify-content:space-between; align-items:center; padding:14px 20px; background:#0f172a; color:white; }
+    #login { max-width:360px; margin:12vh auto; padding:28px; border:1px solid #cbd5e1; border-radius:12px; }
+    input,button { width:100%; padding:12px; margin:8px 0; font:inherit; }
+    button { border:0; border-radius:6px; background:#2563eb; color:white; cursor:pointer; }
+    #error { color:#b91c1c; min-height:1.4em; }
+    #dashboard { display:none; }
+    .stats { display:flex; gap:12px; padding:12px 20px; flex-wrap:wrap; background:#f8fafc; }
+    .stat { min-width:130px; padding:10px 14px; background:white; border:1px solid #e2e8f0; border-radius:8px; }
+    .stat b { display:block; font-size:1.3rem; }
+    #map { height:calc(100vh - 120px); min-height:360px; }
+  </style>
+</head>
+<body>
+  <header><strong>Employee Live Tracking</strong><span id="connection">Sign in to view locations</span></header>
+  <main id="login">
+    <h2>Administrator sign in</h2>
+    <form id="login-form">
+      <label>Username <input id="username" autocomplete="username" value="admin" required></label>
+      <label>Password <input id="password" type="password" autocomplete="current-password" value="admin123" required></label>
+      <button>Sign in</button>
+    </form>
+    <div id="error" role="alert"></div>
+  </main>
+  <main id="dashboard">
+    <section class="stats">
+      <div class="stat">Employees<b id="total">0</b></div>
+      <div class="stat">Tracking<b id="active">0</b></div>
+      <div class="stat">GPS off<b id="gps">0</b></div>
+      <div class="stat">Offline<b id="offline">0</b></div>
+    </section>
+    <div id="map"></div>
+  </main>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    let token = localStorage.getItem('admin_jwt');
+    let map, socket;
+    const markers = new Map();
+    const error = document.getElementById('error');
+    const authHeaders = () => ({ Authorization: `Bearer ${token}` });
+
+    function showDashboard() {
+      document.getElementById('login').style.display = 'none';
+      document.getElementById('dashboard').style.display = 'block';
+      map = L.map('map').setView([17.385, 78.4867], 12);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap contributors' }).addTo(map);
+      refresh();
+      connect();
+      setInterval(refresh, 15000);
+    }
+
+    document.getElementById('login-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      error.textContent = '';
+      try {
+        const response = await fetch('/api/auth/login', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: document.getElementById('username').value, password: document.getElementById('password').value, role: 'ADMIN' })
+        });
+        if (!response.ok) throw new Error('Sign in failed. Check the username and password.');
+        token = (await response.json()).access_token;
+        localStorage.setItem('admin_jwt', token);
+        showDashboard();
+      } catch (e) { error.textContent = e.message; }
+    });
+
+    async function refresh() {
+      try {
+        const [summaryResponse, locationsResponse] = await Promise.all([
+          fetch('/api/admin/dashboard', { headers: authHeaders() }),
+          fetch('/api/location/latest', { headers: authHeaders() })
+        ]);
+        if (summaryResponse.status === 401 || locationsResponse.status === 401) { localStorage.removeItem('admin_jwt'); location.reload(); return; }
+        if (!summaryResponse.ok || !locationsResponse.ok) throw new Error('API request failed');
+        const summary = await summaryResponse.json();
+        document.getElementById('total').textContent = summary.total_employees;
+        document.getElementById('active').textContent = summary.tracking_active;
+        document.getElementById('gps').textContent = summary.gps_disabled;
+        document.getElementById('offline').textContent = summary.offline;
+        (await locationsResponse.json()).forEach(mark);
+        document.getElementById('connection').textContent = 'Connected';
+      } catch (_) { document.getElementById('connection').textContent = 'Waiting for API'; }
+    }
+
+    function mark(item) {
+      if (item.latitude == null || item.longitude == null) return;
+      const point = [item.latitude, item.longitude];
+      const popup = `${item.employee_code}<br>Status: ${item.status}<br>Battery: ${item.battery_pct ?? 'N/A'}%<br>Updated: ${item.recorded_at ?? ''}`;
+      if (markers.has(item.employee_id)) markers.get(item.employee_id).setLatLng(point).setPopupContent(popup);
+      else markers.set(item.employee_id, L.marker(point).addTo(map).bindPopup(popup));
+    }
+
+    function connect() {
+      socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/admin/live?token=${encodeURIComponent(token)}`);
+      socket.onmessage = event => { const message = JSON.parse(event.data); if (message.type === 'location_update') mark(message); };
+      socket.onclose = () => setTimeout(connect, 3000);
+    }
+    if (token) showDashboard();
+  </script>
+</body>
+</html>
