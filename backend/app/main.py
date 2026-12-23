@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import secrets
 from pathlib import Path
 from typing import Optional
@@ -27,6 +27,13 @@ def displayed_device_status(device_status: Optional[models.DeviceStatus], now: O
     ):
         return "OFFLINE"
     return device_status.status
+
+
+def utc_naive(value: datetime) -> datetime:
+    """Store and compare client timestamps consistently with DateTime columns."""
+    if value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
 
 Base.metadata.create_all(bind=engine)
 
@@ -198,23 +205,24 @@ async def stop_tracking(reason: str = "SHIFT_END", user: dict = Depends(security
 @app.post("/api/location/update")
 async def update_location(point: schemas.LocationPointIn, user: dict = Depends(security.require_employee), db: Session = Depends(get_db)):
     emp_id = int(user["sub"])
+    recorded_at = utc_naive(point.recorded_at)
     stmt = pg_insert(models.LocationHistory).values(
         employee_id=emp_id, session_id=point.session_id, client_point_id=point.client_point_id,
         latitude=point.latitude, longitude=point.longitude, accuracy=point.accuracy,
         speed=point.speed, bearing=point.bearing, altitude=point.altitude,
         battery_pct=point.battery_pct, connectivity_status=point.connectivity_status,
-        permission_status=point.permission_status, recorded_at=point.recorded_at,
+        permission_status=point.permission_status, recorded_at=recorded_at,
     ).on_conflict_do_nothing(constraint="uq_emp_client_point")
     db.execute(stmt)
 
     latest = db.query(models.LatestLocation).filter_by(employee_id=emp_id).first()
-    if not latest or point.recorded_at >= latest.recorded_at:
+    if not latest or recorded_at >= latest.recorded_at:
         db.merge(models.LatestLocation(
             employee_id=emp_id, session_id=point.session_id,
             latitude=point.latitude, longitude=point.longitude,
             accuracy=point.accuracy, speed=point.speed, bearing=point.bearing, altitude=point.altitude,
             battery_pct=point.battery_pct, connectivity_status=point.connectivity_status,
-            permission_status=point.permission_status, recorded_at=point.recorded_at, updated_at=datetime.utcnow(),
+            permission_status=point.permission_status, recorded_at=recorded_at, updated_at=datetime.utcnow(),
         ))
 
     db.merge(models.DeviceStatus(
@@ -224,7 +232,7 @@ async def update_location(point: schemas.LocationPointIn, user: dict = Depends(s
 
     if point.device_status in ("GPS_DISABLED", "PERMISSION_DENIED"):
         db.add(models.Alert(employee_id=emp_id, alert_type=point.device_status,
-                            message=f"Device reported {point.device_status} at {point.recorded_at.isoformat()}"))
+                            message=f"Device reported {point.device_status} at {recorded_at.isoformat()}"))
 
     db.commit()
     employee = db.query(models.Employee).filter_by(id=emp_id).first()
@@ -234,7 +242,7 @@ async def update_location(point: schemas.LocationPointIn, user: dict = Depends(s
         "full_name": employee.full_name if employee else None,
         "latitude": point.latitude, "longitude": point.longitude,
         "accuracy": point.accuracy, "battery_pct": point.battery_pct,
-        "status": point.device_status, "recorded_at": point.recorded_at.isoformat(),
+        "status": point.device_status, "recorded_at": recorded_at.isoformat(),
     })
     return {"status": "ok", "ack_id": point.client_point_id}
 
@@ -248,21 +256,22 @@ async def bulk_upload(payload: schemas.BulkLocationIn, user: dict = Depends(secu
         "latitude": p.latitude, "longitude": p.longitude, "accuracy": p.accuracy,
         "speed": p.speed, "bearing": p.bearing, "altitude": p.altitude,
         "battery_pct": p.battery_pct, "connectivity_status": p.connectivity_status,
-        "permission_status": p.permission_status, "recorded_at": p.recorded_at,
+        "permission_status": p.permission_status, "recorded_at": utc_naive(p.recorded_at),
     } for p in payload.points]
     stmt = pg_insert(models.LocationHistory).values(rows).on_conflict_do_nothing(constraint="uq_emp_client_point")
     db.execute(stmt)
     acked_ids = [p.client_point_id for p in payload.points]
 
-    newest = max(payload.points, key=lambda x: x.recorded_at)
+    newest = max(payload.points, key=lambda x: utc_naive(x.recorded_at))
+    newest_recorded_at = utc_naive(newest.recorded_at)
     latest = db.query(models.LatestLocation).filter_by(employee_id=emp_id).first()
-    if not latest or newest.recorded_at >= latest.recorded_at:
+    if not latest or newest_recorded_at >= latest.recorded_at:
         db.merge(models.LatestLocation(
             employee_id=emp_id, session_id=newest.session_id,
             latitude=newest.latitude, longitude=newest.longitude,
             accuracy=newest.accuracy, speed=newest.speed, bearing=newest.bearing, altitude=newest.altitude,
             battery_pct=newest.battery_pct, connectivity_status=newest.connectivity_status,
-            permission_status=newest.permission_status, recorded_at=newest.recorded_at,
+            permission_status=newest.permission_status, recorded_at=newest_recorded_at,
             updated_at=datetime.utcnow(),
         ))
     db.commit()
