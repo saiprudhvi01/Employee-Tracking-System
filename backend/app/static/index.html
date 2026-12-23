@@ -44,6 +44,7 @@
   <script>
     let token = localStorage.getItem('admin_jwt');
     let map, socket;
+    let hasCenteredOnLocation = false;
     const markers = new Map();
     const error = document.getElementById('error');
     const authHeaders = () => ({ Authorization: `Bearer ${token}` });
@@ -86,8 +87,18 @@
         document.getElementById('active').textContent = summary.tracking_active;
         document.getElementById('gps').textContent = summary.gps_disabled;
         document.getElementById('offline').textContent = summary.offline;
-        (await locationsResponse.json()).forEach(mark);
-        document.getElementById('connection').textContent = 'Connected';
+        const locations = await locationsResponse.json();
+        locations.forEach(mark);
+        const located = locations.filter(item => item.latitude != null && item.longitude != null);
+        if (!hasCenteredOnLocation && located.length) {
+          const bounds = L.latLngBounds(located.map(item => [item.latitude, item.longitude]));
+          if (located.length === 1) map.setView(bounds.getCenter(), 16);
+          else map.fitBounds(bounds, { padding: [32, 32], maxZoom: 16 });
+          hasCenteredOnLocation = true;
+        }
+        document.getElementById('connection').textContent = located.length
+          ? `Connected · ${located.length} location${located.length === 1 ? '' : 's'}`
+          : 'Connected · waiting for first GPS location';
       } catch (_) { document.getElementById('connection').textContent = 'Waiting for API'; }
     }
 
@@ -101,7 +112,16 @@
 
     function connect() {
       socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/admin/live?token=${encodeURIComponent(token)}`);
-      socket.onmessage = event => { const message = JSON.parse(event.data); if (message.type === 'location_update') mark(message); };
+      socket.onmessage = event => {
+        const message = JSON.parse(event.data);
+        if (message.type === 'location_update') {
+          mark(message);
+          if (!hasCenteredOnLocation && message.latitude != null && message.longitude != null) {
+            map.setView([message.latitude, message.longitude], 16);
+            hasCenteredOnLocation = true;
+          }
+        }
+      };
       socket.onclose = () => setTimeout(connect, 3000);
     }
     if (token) showDashboard();
