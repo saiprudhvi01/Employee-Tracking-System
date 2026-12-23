@@ -48,7 +48,7 @@
     <section class="employee-list">
       <h2>Employees</h2>
       <table>
-        <thead><tr><th>Name</th><th>Status</th><th>Last location update</th></tr></thead>
+        <thead><tr><th>Name</th><th>Status</th><th>Last location</th><th>Map</th></tr></thead>
         <tbody id="employee-rows"></tbody>
       </table>
     </section>
@@ -59,6 +59,8 @@
     let map, socket;
     let hasCenteredOnLocation = false;
     const markers = new Map();
+    const placeNames = new Map();
+    let latestLocations = [];
     const error = document.getElementById('error');
     const authHeaders = () => ({ Authorization: `Bearer ${token}` });
 
@@ -101,6 +103,7 @@
         document.getElementById('gps').textContent = summary.gps_disabled;
         document.getElementById('offline').textContent = summary.offline;
         const locations = await locationsResponse.json();
+        latestLocations = locations;
         locations.forEach(mark);
         renderEmployees(locations);
         const located = locations.filter(hasCoordinates);
@@ -140,12 +143,14 @@
       const safe = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
       const name = safe(item.full_name || item.employee_code || `Employee ${item.employee_id}`);
       const code = safe(item.employee_code || '');
-      const popup = `<b>${name}</b>${code ? `<br>${code}` : ''}<br>Status: ${safe(item.status)}<br>GPS: ${Number(item.latitude).toFixed(6)}, ${Number(item.longitude).toFixed(6)}<br>Accuracy: ${item.accuracy == null ? 'N/A' : `±${Number(item.accuracy).toFixed(0)} m`}<br>Battery: ${safe(item.battery_pct ?? 'N/A')}%<br>Last GPS fix: ${safe(item.recorded_at ?? '')}`;
+      const place = placeNames.get(placeKey(item)) || 'Looking up place name…';
+      const popup = `<b>${name}</b>${code ? `<br>${code}` : ''}<br>Status: ${safe(item.status)}<br>${safe(place)}<br>GPS: ${Number(item.latitude).toFixed(6)}, ${Number(item.longitude).toFixed(6)}<br>Accuracy: ${item.accuracy == null ? 'N/A' : `±${Number(item.accuracy).toFixed(0)} m`}<br>Battery: ${safe(item.battery_pct ?? 'N/A')}%<br>Last GPS fix: ${safe(item.recorded_at ?? '')}`;
       if (markers.has(item.employee_id)) markers.get(item.employee_id).setLatLng(point).setPopupContent(popup);
       else markers.set(item.employee_id, L.marker(point).addTo(map).bindPopup(popup));
     }
 
     function renderEmployees(locations) {
+      locations.forEach(mark);
       const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
       const label = status => ({
         TRACKING_ACTIVE: 'Sharing location',
@@ -156,9 +161,44 @@
       document.getElementById('employee-rows').innerHTML = locations.map(item => {
         const status = label(item.status);
         const safeStatus = escape(status);
-        return `<tr><td>${escape(item.full_name || item.employee_code || `Employee ${item.employee_id}`)}</td><td class="${status === 'Location off' || status === 'Permission off' ? 'status-off' : ''}">${safeStatus}</td><td>${escape(item.recorded_at || 'No location received')}</td></tr>`;
+        const hasLocation = hasCoordinates(item);
+        const place = hasLocation ? (placeNames.get(placeKey(item)) || 'Looking up place name…') : 'No GPS location received';
+        if (hasLocation) lookupPlaceName(item);
+        const coordinates = hasLocation ? `${Number(item.latitude).toFixed(6)}, ${Number(item.longitude).toFixed(6)}` : '—';
+        const when = item.recorded_at ? escape(item.recorded_at) : 'No location received';
+        return `<tr><td>${escape(item.full_name || item.employee_code || `Employee ${item.employee_id}`)}</td><td class="${status === 'Location off' || status === 'Permission off' ? 'status-off' : ''}">${safeStatus}</td><td>${escape(place)}<br><small>${coordinates}</small><br><small>${when}</small></td><td><button type="button" class="view-location" data-employee-id="${escape(item.employee_id)}" ${hasLocation ? '' : 'disabled'}>View on map</button></td></tr>`;
       }).join('');
     }
+
+    function placeKey(item) {
+      return `${Number(item.latitude).toFixed(3)},${Number(item.longitude).toFixed(3)}`;
+    }
+
+    async function lookupPlaceName(item) {
+      const key = placeKey(item);
+      if (placeNames.has(key)) return;
+      placeNames.set(key, 'Looking up place name…');
+      try {
+        const query = new URLSearchParams({ latitude: item.latitude, longitude: item.longitude });
+        const response = await fetch(`/api/location/reverse-geocode?${query}`, { headers: authHeaders() });
+        if (!response.ok) throw new Error('Lookup failed');
+        const data = await response.json();
+        placeNames.set(key, data.location_name || 'Place name unavailable');
+      } catch (_) {
+        placeNames.set(key, 'Place name unavailable');
+      }
+      renderEmployees(latestLocations);
+    }
+
+    document.getElementById('employee-rows').addEventListener('click', event => {
+      const button = event.target.closest('.view-location');
+      if (!button || button.disabled) return;
+      const employeeId = Number(button.dataset.employeeId);
+      const marker = markers.get(employeeId);
+      if (!marker) return;
+      map.setView(marker.getLatLng(), 16);
+      marker.openPopup();
+    });
 
     function connect() {
       socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/admin/live?token=${encodeURIComponent(token)}`);

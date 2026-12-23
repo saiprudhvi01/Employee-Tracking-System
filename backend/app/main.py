@@ -1,8 +1,13 @@
+import asyncio
+import json
+import time
 from datetime import datetime, timedelta, timezone
 import secrets
 from pathlib import Path
 from typing import Optional
-from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, Request
+from urllib.parse import urlencode
+from urllib.request import Request as URLRequest, urlopen
+from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, Request, Query
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
@@ -34,6 +39,11 @@ def utc_naive(value: datetime) -> datetime:
     if value.tzinfo is not None:
         return value.astimezone(timezone.utc).replace(tzinfo=None)
     return value
+
+
+_geocode_cache: dict[tuple[float, float], str] = {}
+_geocode_lock = asyncio.Lock()
+_geocode_last_request = 0.0
 
 Base.metadata.create_all(bind=engine)
 
@@ -292,6 +302,51 @@ def get_latest_locations(admin: dict = Depends(security.require_admin), db: Sess
         "recorded_at": loc.recorded_at.isoformat() if loc else None,
         "last_heartbeat_at": ds.last_heartbeat_at.isoformat() if ds else None,
     } for emp, loc, ds in rows]
+
+
+@app.get("/api/location/reverse-geocode")
+async def reverse_geocode_location(
+    latitude: float = Query(..., ge=-90, le=90),
+    longitude: float = Query(..., ge=-180, le=180),
+    admin: dict = Depends(security.require_admin),
+):
+    """Return a cached nearby OpenStreetMap place label for a GPS point."""
+    global _geocode_last_request
+    cache_key = (round(latitude, 3), round(longitude, 3))
+    if cache_key in _geocode_cache:
+        return {"location_name": _geocode_cache[cache_key]}
+
+    async with _geocode_lock:
+        if cache_key in _geocode_cache:
+            return {"location_name": _geocode_cache[cache_key]}
+        wait_seconds = 1.1 - (time.monotonic() - _geocode_last_request)
+        if wait_seconds > 0:
+            await asyncio.sleep(wait_seconds)
+
+        query = urlencode({
+            "format": "jsonv2", "lat": latitude, "lon": longitude,
+            "zoom": 16, "addressdetails": 1,
+        })
+        request = URLRequest(
+            f"https://nominatim.openstreetmap.org/reverse?{query}",
+            headers={
+                "User-Agent": "EmployeeTrackerDashboard/1.0 (https://employee-tracking-system-5pqs.onrender.com/)",
+                "Accept": "application/json",
+            },
+        )
+        _geocode_last_request = time.monotonic()
+        try:
+            def fetch_place_name() -> Optional[str]:
+                with urlopen(request, timeout=10) as response:
+                    payload = json.load(response)
+                return payload.get("display_name")
+
+            location_name = await asyncio.to_thread(fetch_place_name)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail="Location name lookup is temporarily unavailable") from exc
+
+        _geocode_cache[cache_key] = location_name or "Place name unavailable"
+        return {"location_name": location_name}
 
 @app.get("/api/location/history/{employee_id}")
 def get_location_history(employee_id: int, date: str, admin: dict = Depends(security.require_admin), db: Session = Depends(get_db)):
